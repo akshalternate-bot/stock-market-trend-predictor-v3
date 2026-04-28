@@ -1,670 +1,557 @@
 <!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Stock Trend Predictor - AI-Powered Stock Analysis</title>
-    <style>
-      * {
-        margin: 0;
-        padding: 0;
-        box-sizing: border-box;
-      }
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>STPX - Price Band Predictor</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600&family=DM+Serif+Display:ital@0;1&display=swap" rel="stylesheet" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #0a0a0a;
+      --surface: #111111;
+      --border: #1e1e1e;
+      --border2: #2a2a2a;
+      --text: #e8e4dc;
+      --muted: #777;
+      --accent: #c8f55a;
+      --accent2: #f5a623;
+      --red: #ff4d4d;
+      --green: #4dff91;
+      --mono: 'IBM Plex Mono', monospace;
+      --serif: 'DM Serif Display', serif;
+    }
+    html { background: var(--bg); color: var(--text); font-family: var(--mono); font-size: 13px; }
+    body { min-height: 100vh; background: var(--bg); }
+    header, footer {
+      border-bottom: 1px solid var(--border);
+      padding: 18px 28px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    footer {
+      border-top: 1px solid var(--border);
+      border-bottom: none;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .logo { font-family: var(--serif); font-size: 22px; color: var(--accent); }
+    .logo span, .header-tag { color: var(--text); }
+    .header-tag { font-size: 10px; letter-spacing: .18em; text-transform: uppercase; }
+    main { max-width: 1100px; margin: 0 auto; padding: 36px 24px 72px; }
+    .search-wrap, .chart-card, .pred-card, .card, .band-card, .sent-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+    }
+    .search-wrap { padding: 20px; margin-bottom: 24px; }
+    .search-label, .card-label {
+      font-size: 10px;
+      letter-spacing: .18em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 12px;
+    }
+    .search-row {
+      display: flex;
+      border: 1px solid var(--border2);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+    #tickerInput {
+      flex: 1;
+      background: transparent;
+      border: none;
+      outline: none;
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 18px;
+      padding: 14px 16px;
+      text-transform: uppercase;
+    }
+    .search-options {
+      display: flex;
+      align-items: center;
+      padding: 0 14px;
+      border-left: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 11px;
+    }
+    #predictBtn {
+      border: none;
+      background: var(--accent);
+      color: #0a0a0a;
+      padding: 0 20px;
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: .16em;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+    #predictBtn:disabled { opacity: .5; cursor: not-allowed; }
+    .suggestions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+    .chip {
+      padding: 4px 10px;
+      border: 1px solid var(--border2);
+      border-radius: 2px;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 11px;
+    }
+    #errorBox {
+      display: none;
+      padding: 12px 16px;
+      border: 1px solid rgba(255,77,77,.45);
+      background: rgba(255,77,77,.08);
+      color: var(--red);
+      margin-bottom: 24px;
+      border-radius: 4px;
+    }
+    #loader { display: none; color: var(--muted); margin-bottom: 24px; }
+    #results { display: none; }
+    .ticker-bar {
+      display: flex;
+      gap: 16px;
+      align-items: baseline;
+      flex-wrap: wrap;
+      margin-bottom: 24px;
+    }
+    .t-symbol { font-family: var(--serif); font-size: 42px; }
+    .t-price { font-size: 28px; }
+    .t-date { font-size: 11px; color: var(--muted); margin-left: auto; }
+    .chart-card, .pred-card, .card, .band-card, .sent-card { padding: 20px; }
+    .chart-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+    .chart-tabs { display: flex; gap: 4px; }
+    .chart-tab {
+      padding: 4px 10px;
+      font-size: 10px;
+      border: 1px solid var(--border2);
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .chart-tab.active { background: var(--accent); color: #0a0a0a; border-color: var(--accent); }
+    .chart-wrap { position: relative; height: 240px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 16px 0; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px; }
+    @media (max-width: 720px) {
+      .grid-2, .grid-3 { grid-template-columns: 1fr; }
+      .t-date { margin-left: 0; }
+    }
+    .pred-direction { display: flex; align-items: center; gap: 14px; }
+    .pred-arrow { font-size: 32px; }
+    .pred-label { font-family: var(--serif); font-size: 30px; line-height: 1.1; }
+    .pred-label.up { color: var(--green); }
+    .pred-label.down { color: var(--red); }
+    .conf-bar-wrap { display: none; flex-direction: column; gap: 6px; }
+    .conf-row { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
+    .conf-track { height: 4px; background: var(--border2); }
+    .conf-fill { height: 100%; width: 0%; transition: width .6s ease; }
+    .conf-fill.up { background: var(--green); }
+    .conf-fill.down { background: var(--red); }
+    .vote-row {
+      display: flex;
+      justify-content: space-between;
+      padding: 6px 0;
+      border-bottom: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .vote-row:last-child { border-bottom: none; }
+    .vote-val { color: var(--text); font-weight: 500; }
+    .vote-val.up { color: var(--green); }
+    .vote-val.down { color: var(--red); }
+    .band-track {
+      position: relative;
+      height: 6px;
+      background: var(--border2);
+      border-radius: 3px;
+      margin-top: 16px;
+    }
+    .band-fill {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, rgba(255,77,77,.4), rgba(77,255,145,.4));
+      border-radius: 3px;
+    }
+    .band-marker {
+      position: absolute;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: 2px solid var(--accent);
+      background: var(--bg);
+      transition: left .6s ease;
+    }
+    .band-labels, .band-stats {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-top: 10px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .band-label-low { color: var(--red); font-weight: 500; }
+    .band-label-high { color: var(--green); font-weight: 500; }
+    .band-stat-val { color: var(--text); display: block; font-size: 13px; margin-top: 2px; }
+    .sent-unavail { color: var(--muted); font-size: 11px; line-height: 1.6; }
+    .disclaimer { color: rgba(255,77,77,.7); }
+  </style>
+</head>
+<body>
+<header>
+  <div class="logo">STPX <span>- Price Band</span></div>
+  <div class="header-tag">Latest Data · Band Forecast</div>
+</header>
 
-      body {
-        font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        min-height: 100vh;
-        padding: 20px;
-      }
-
-      .container {
-        max-width: 1200px;
-        margin: 0 auto;
-      }
-
-      header {
-        text-align: center;
-        color: white;
-        margin-bottom: 40px;
-        animation: fadeInDown 0.6s ease;
-      }
-
-      h1 {
-        font-size: 3em;
-        margin-bottom: 10px;
-        text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.3);
-      }
-
-      .subtitle {
-        font-size: 1.2em;
-        opacity: 0.9;
-      }
-
-      .main-card {
-        background: white;
-        border-radius: 20px;
-        padding: 40px;
-        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
-        animation: fadeInUp 0.6s ease;
-      }
-
-      .input-section {
-        display: flex;
-        gap: 15px;
-        margin-bottom: 30px;
-        flex-wrap: wrap;
-      }
-
-      input[type="text"] {
-        flex: 1;
-        min-width: 200px;
-        padding: 15px 20px;
-        font-size: 1.1em;
-        border: 2px solid #e0e0e0;
-        border-radius: 10px;
-        transition: all 0.3s;
-      }
-
-      input[type="text"]:focus {
-        outline: none;
-        border-color: #667eea;
-        box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.1);
-      }
-
-      .checkbox-container {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 15px 20px;
-        background: #f8f9fa;
-        border-radius: 10px;
-      }
-
-      input[type="checkbox"] {
-        width: 20px;
-        height: 20px;
-        cursor: pointer;
-      }
-
-      button {
-        padding: 15px 40px;
-        font-size: 1.1em;
-        font-weight: bold;
-        color: white;
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        border: none;
-        border-radius: 10px;
-        cursor: pointer;
-        transition: all 0.3s;
-        box-shadow: 0 4px 15px rgba(102, 126, 234, 0.4);
-      }
-
-      button:hover {
-        transform: translateY(-2px);
-        box-shadow: 0 6px 20px rgba(102, 126, 234, 0.6);
-      }
-
-      button:active {
-        transform: translateY(0);
-      }
-
-      button:disabled {
-        opacity: 0.6;
-        cursor: not-allowed;
-      }
-
-      .loading {
-        display: none;
-        text-align: center;
-        padding: 30px;
-      }
-
-      .spinner {
-        border: 4px solid #f3f3f3;
-        border-top: 4px solid #667eea;
-        border-radius: 50%;
-        width: 50px;
-        height: 50px;
-        animation: spin 1s linear infinite;
-        margin: 0 auto 15px;
-      }
-
-      @keyframes spin {
-        0% {
-          transform: rotate(0deg);
-        }
-        100% {
-          transform: rotate(360deg);
-        }
-      }
-
-      .results {
-        display: none;
-        animation: fadeIn 0.5s ease;
-      }
-
-      .result-card {
-        background: #f8f9fa;
-        border-radius: 15px;
-        padding: 25px;
-        margin-bottom: 20px;
-      }
-
-      .result-header {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-bottom: 20px;
-        padding-bottom: 15px;
-        border-bottom: 2px solid #e0e0e0;
-      }
-
-      .ticker-info h2 {
-        font-size: 2em;
-        color: #333;
-      }
-
-      .ticker-info .price {
-        font-size: 1.5em;
-        color: #666;
-        margin-top: 5px;
-      }
-
-      .prediction-box {
-        text-align: center;
-        padding: 30px;
-        border-radius: 15px;
-        margin: 20px 0;
-        font-size: 1.3em;
-      }
-
-      .prediction-up {
-        background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%);
-        color: white;
-      }
-
-      .prediction-down {
-        background: linear-gradient(135deg, #eb3349 0%, #f45c43 100%);
-        color: white;
-      }
-
-      .prediction-icon {
-        font-size: 3em;
-        margin-bottom: 10px;
-      }
-
-      .confidence-bar {
-        background: #e0e0e0;
-        height: 30px;
-        border-radius: 15px;
-        overflow: hidden;
-        margin: 15px 0;
-      }
-
-      .confidence-fill {
-        height: 100%;
-        background: linear-gradient(90deg, #667eea 0%, #764ba2 100%);
-        transition: width 0.5s ease;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        color: white;
-        font-weight: bold;
-      }
-
-      .sentiment-box {
-        background: white;
-        border-radius: 15px;
-        padding: 25px;
-        margin: 20px 0;
-        border-left: 5px solid #667eea;
-      }
-
-      .sentiment-positive {
-        border-left-color: #38ef7d;
-      }
-
-      .sentiment-negative {
-        border-left-color: #f45c43;
-      }
-
-      .sentiment-neutral {
-        border-left-color: #ffd93d;
-      }
-
-      .indicators-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-        gap: 15px;
-        margin: 20px 0;
-      }
-
-      .indicator-card {
-        background: white;
-        padding: 20px;
-        border-radius: 10px;
-        text-align: center;
-        border: 2px solid #e0e0e0;
-      }
-
-      .indicator-label {
-        font-size: 0.9em;
-        color: #666;
-        margin-bottom: 8px;
-      }
-
-      .indicator-value {
-        font-size: 1.8em;
-        font-weight: bold;
-        color: #333;
-        margin-bottom: 5px;
-      }
-
-      .indicator-signal {
-        font-size: 0.9em;
-        padding: 5px 10px;
-        border-radius: 20px;
-        display: inline-block;
-      }
-
-      .signal-bullish {
-        background: #d4f4dd;
-        color: #1e7e34;
-      }
-
-      .signal-bearish {
-        background: #f8d7da;
-        color: #721c24;
-      }
-
-      .signal-neutral {
-        background: #fff3cd;
-        color: #856404;
-      }
-
-      .agreement-message {
-        padding: 20px;
-        border-radius: 10px;
-        margin: 15px 0;
-        font-size: 1.1em;
-      }
-
-      .agreement-high {
-        background: #d4f4dd;
-        border-left: 5px solid #38ef7d;
-        color: #1e7e34;
-      }
-
-      .agreement-moderate {
-        background: #fff3cd;
-        border-left: 5px solid #ffd93d;
-        color: #856404;
-      }
-
-      .agreement-low {
-        background: #f8d7da;
-        border-left: 5px solid #f45c43;
-        color: #721c24;
-      }
-
-      .error {
-        background: #f8d7da;
-        color: #721c24;
-        padding: 20px;
-        border-radius: 10px;
-        margin: 20px 0;
-        border-left: 5px solid #f45c43;
-      }
-
-      .info-section {
-        margin-top: 30px;
-        padding: 20px;
-        background: #e8eaf6;
-        border-radius: 10px;
-      }
-
-      .info-section h3 {
-        color: #667eea;
-        margin-bottom: 10px;
-      }
-
-      @keyframes fadeInDown {
-        from {
-          opacity: 0;
-          transform: translateY(-20px);
-        }
-        to {
-          opacity: 1;
-          transform: translateY(0);
-        }
-      }
-
-      @keyframes fadeInUp {
-        from {
-          opacity: 0;
-          transform: translateY(20px);
-        }
-        to {
-          opacity: 1;
-          transform: translateY(0);
-        }
-      }
-
-      @keyframes fadeIn {
-        from {
-          opacity: 0;
-        }
-        to {
-          opacity: 1;
-        }
-      }
-
-      footer {
-        text-align: center;
-        color: white;
-        margin-top: 40px;
-        opacity: 0.8;
-      }
-
-      @media (max-width: 768px) {
-        h1 {
-          font-size: 2em;
-        }
-
-        .main-card {
-          padding: 20px;
-        }
-
-        .input-section {
-          flex-direction: column;
-        }
-
-        button {
-          width: 100%;
-        }
-      }
-    </style>
-  </head>
-  <body>
-    <div class="container">
-      <header>
-        <h1>📈 Stock Trend Predictor</h1>
-        <p class="subtitle">
-          AI-Powered Stock Market Analysis with News Sentiment
-        </p>
-      </header>
-
-      <div class="main-card">
-        <div class="input-section">
-          <input
-            type="text"
-            id="tickerInput"
-            placeholder="Enter stock ticker (e.g., AAPL, TSLA, GOOGL)"
-            maxlength="5"
-          />
-          <div class="checkbox-container">
-            <input type="checkbox" id="sentimentCheck" checked />
-            <label for="sentimentCheck">Include News Sentiment</label>
-          </div>
-          <button onclick="predict()" id="predictBtn">Predict</button>
-        </div>
-
-        <div class="loading" id="loading">
-          <div class="spinner"></div>
-          <p>Analyzing stock data and news sentiment...</p>
-        </div>
-
-        <div class="error" id="error" style="display: none"></div>
-
-        <div class="results" id="results"></div>
-
-        <div class="info-section">
-          <h3>ℹ️ How It Works</h3>
-          <ul style="line-height: 2">
-            <li>
-              <strong>Technical Analysis:</strong> Uses machine learning to
-              analyze 40+ technical indicators (RSI, MACD, Bollinger Bands,
-              etc.)
-            </li>
-            <li>
-              <strong>News Sentiment:</strong> Analyzes recent news articles to
-              gauge market sentiment
-            </li>
-            <li>
-              <strong>Combined Prediction:</strong> Integrates both technical
-              and fundamental analysis for better accuracy
-            </li>
-          </ul>
-          <p style="margin-top: 15px; color: #721c24; font-weight: bold">
-            ⚠️ Disclaimer: This is for educational purposes only. Not financial
-            advice.
-          </p>
-        </div>
+<main>
+  <div class="search-wrap">
+    <div class="search-label">Enter ticker symbol</div>
+    <div class="search-row">
+      <input id="tickerInput" type="text" placeholder="AAPL" maxlength="10" autocomplete="off" spellcheck="false" />
+      <div class="search-options">
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+          <input type="checkbox" id="sentimentToggle" checked />
+          News
+        </label>
       </div>
+      <button id="predictBtn" onclick="runPrediction()">Analyse</button>
+    </div>
+    <div class="suggestions">
+      <span class="chip" onclick="quickLoad('AAPL')">AAPL</span>
+      <span class="chip" onclick="quickLoad('TSLA')">TSLA</span>
+      <span class="chip" onclick="quickLoad('MSFT')">MSFT</span>
+      <span class="chip" onclick="quickLoad('NVDA')">NVDA</span>
+      <span class="chip" onclick="quickLoad('GOOGL')">GOOGL</span>
+      <span class="chip" onclick="quickLoad('AMZN')">AMZN</span>
+    </div>
+  </div>
 
-      <footer>
-        <p>
-          Stock Trend Predictor © 2025 | Built with Machine Learning & Flask
-        </p>
-      </footer>
+  <div id="errorBox"></div>
+  <div id="loader">Loading latest market data and band prediction...</div>
+
+  <div id="results">
+    <div class="ticker-bar">
+      <div class="t-symbol" id="rSymbol"></div>
+      <div class="t-price" id="rPrice"></div>
+      <div class="t-date" id="rDate"></div>
     </div>
 
-    <script>
-      // Allow Enter key to trigger prediction
-      document
-        .getElementById("tickerInput")
-        .addEventListener("keypress", function (e) {
-          if (e.key === "Enter") {
-            predict();
-          }
-        });
+    <div class="chart-card">
+      <div class="chart-header">
+        <div class="card-label" style="margin-bottom:0;">Price history</div>
+        <div class="chart-tabs">
+          <button class="chart-tab active" onclick="setRange(30,this)">1M</button>
+          <button class="chart-tab" onclick="setRange(90,this)">3M</button>
+          <button class="chart-tab" onclick="setRange(180,this)">6M</button>
+          <button class="chart-tab" onclick="setRange(365,this)">1Y</button>
+        </div>
+      </div>
+      <div class="chart-wrap"><canvas id="priceChart"></canvas></div>
+    </div>
 
-      async function predict() {
-        const ticker = document
-          .getElementById("tickerInput")
-          .value.trim()
-          .toUpperCase();
-        const useSentiment = document.getElementById("sentimentCheck").checked;
-        const loadingDiv = document.getElementById("loading");
-        const resultsDiv = document.getElementById("results");
-        const errorDiv = document.getElementById("error");
-        const predictBtn = document.getElementById("predictBtn");
+    <div class="grid-2">
+      <div class="pred-card">
+        <div class="card-label" style="margin-bottom:0;">Predicted range</div>
+        <div class="pred-direction">
+          <div class="pred-arrow" id="rArrow"></div>
+          <div class="pred-label" id="rDirection"></div>
+        </div>
+        <div class="conf-bar-wrap" id="confWrap">
+          <div class="conf-row">
+            <span>Confidence</span>
+            <span id="rConfLabel"></span>
+          </div>
+          <div class="conf-track"><div class="conf-fill" id="rConfFill"></div></div>
+        </div>
+        <div style="font-size:11px; color:var(--muted);" id="rModelType"></div>
+      </div>
 
-        // Validation
-        if (!ticker) {
-          showError("Please enter a stock ticker");
+      <div class="card">
+        <div class="card-label">Band checks</div>
+        <div class="model-votes" id="rVotes"></div>
+      </div>
+    </div>
+
+    <div class="grid-3" id="rIndicators"></div>
+    <div id="rSentiment"></div>
+    <div id="rBand"></div>
+  </div>
+</main>
+
+<footer>
+  <div>STPX © 2026</div>
+  <div class="disclaimer">Not financial advice - educational use only</div>
+</footer>
+
+<script>
+  let chartInstance = null;
+  let currentTicker = '';
+
+  document.getElementById('tickerInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter') runPrediction();
+  });
+
+  function quickLoad(ticker) {
+    document.getElementById('tickerInput').value = ticker;
+    runPrediction();
+  }
+
+  function showError(msg) {
+    const box = document.getElementById('errorBox');
+    box.textContent = 'Warning: ' + msg;
+    box.style.display = 'block';
+  }
+
+  function clearError() {
+    const box = document.getElementById('errorBox');
+    box.style.display = 'none';
+    box.textContent = '';
+  }
+
+  function setLoading(on) {
+    document.getElementById('loader').style.display = on ? 'block' : 'none';
+    document.getElementById('results').style.display = on ? 'none' : 'none';
+    document.getElementById('predictBtn').disabled = on;
+  }
+
+  async function runPrediction() {
+    const ticker = document.getElementById('tickerInput').value.trim().toUpperCase();
+    const useSentiment = document.getElementById('sentimentToggle').checked;
+    if (!ticker) {
+      showError('Enter a ticker symbol.');
+      return;
+    }
+
+    clearError();
+    setLoading(true);
+
+    try {
+      const res = await fetch('/predict/band', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticker, use_sentiment: useSentiment }),
+      });
+      const data = await res.json();
+
+      if (!data.success) {
+        showError(data.error || 'Unknown error.');
+        return;
+      }
+
+      currentTicker = ticker;
+      await fetchAndRenderChart(ticker, 30);
+      renderResults(data);
+      document.getElementById('results').style.display = 'block';
+    } catch (err) {
+      showError('Network error. Is the server running?');
+    } finally {
+      document.getElementById('loader').style.display = 'none';
+      document.getElementById('predictBtn').disabled = false;
+    }
+  }
+
+  async function fetchAndRenderChart(ticker, days) {
+    try {
+      const r = await fetch(`/chart-proxy?ticker=${encodeURIComponent(ticker)}&days=${days}`).catch(() => null);
+      if (r && r.ok) {
+        const d = await r.json();
+        if (d.dates && d.prices) {
+          renderChart(d);
           return;
         }
-
-        // Reset UI
-        errorDiv.style.display = "none";
-        resultsDiv.style.display = "none";
-        loadingDiv.style.display = "block";
-        predictBtn.disabled = true;
-
-        try {
-          const response = await fetch("/predict", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              ticker: ticker,
-              use_sentiment: useSentiment,
-            }),
-          });
-
-          const data = await response.json();
-
-          if (data.success) {
-            displayResults(data);
-          } else {
-            showError(data.error);
-          }
-        } catch (error) {
-          showError(
-            "Network error. Please check your connection and try again."
-          );
-        } finally {
-          loadingDiv.style.display = "none";
-          predictBtn.disabled = false;
-        }
       }
+      renderChart(null);
+    } catch {
+      renderChart(null);
+    }
+  }
 
-      function displayResults(data) {
-        const resultsDiv = document.getElementById("results");
-        const direction = data.prediction.direction;
-        const isUp = direction === "UP";
+  async function setRange(days, btn) {
+    document.querySelectorAll('.chart-tab').forEach(t => t.classList.remove('active'));
+    btn.classList.add('active');
+    if (currentTicker) await fetchAndRenderChart(currentTicker, days);
+  }
 
-        let html = `
-                <div class="result-card">
-                    <div class="result-header">
-                        <div class="ticker-info">
-                            <h2>${data.ticker}</h2>
-                            <div class="price">$${data.last_close.toFixed(
-                              2
-                            )}</div>
-                            <small style="color: #999;">as of ${
-                              data.last_date
-                            }</small>
-                        </div>
-                    </div>
+  function renderChart(data) {
+    const ctx = document.getElementById('priceChart').getContext('2d');
+    if (chartInstance) {
+      chartInstance.destroy();
+      chartInstance = null;
+    }
 
-                    <div class="prediction-box ${
-                      isUp ? "prediction-up" : "prediction-down"
-                    }">
-                        <div class="prediction-icon">${isUp ? "📈" : "📉"}</div>
-                        <div style="font-size: 1.5em; font-weight: bold;">
-                            PREDICTION: ${direction} Tomorrow
-                        </div>
-                        ${
-                          data.prediction.confidence
-                            ? `
-                        <div style="margin-top: 15px;">
-                            Model Confidence:
-                            <div class="confidence-bar" style="background: rgba(255,255,255,0.3);">
-                                <div class="confidence-fill" style="width: ${data.prediction.confidence}%; background: rgba(255,255,255,0.5);">
-                                    ${data.prediction.confidence}%
-                                </div>
-                            </div>
-                        </div>
-                        `
-                            : ""
-                        }
-                    </div>
-            `;
+    const labels = data?.dates || [];
+    const prices = data?.prices || [];
+    const isUp = prices.length > 1 ? prices[prices.length - 1] >= prices[0] : true;
+    const color = isUp ? '#4dff91' : '#ff4d4d';
+    const colorFaded = isUp ? 'rgba(77,255,145,.08)' : 'rgba(255,77,77,.08)';
 
-        // Add individual model predictions for ensemble
-        if (data.prediction.individual_models) {
-          html += `
-                    <div style="margin: 20px 0; padding: 15px; background: white; border-radius: 10px;">
-                        <strong>Individual Model Votes:</strong><br/>
-                        <div style="display: flex; gap: 15px; margin-top: 10px; flex-wrap: wrap;">
-                `;
-          for (const [model, pred] of Object.entries(
-            data.prediction.individual_models
-          )) {
-            const icon = pred === "UP" ? "📈" : "📉";
-            html += `<span style="padding: 5px 15px; background: #f0f0f0; border-radius: 20px;">${icon} ${model}: ${pred}</span>`;
-          }
-          html += `</div></div>`;
-        }
+    chartInstance = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels,
+        datasets: [{
+          data: prices,
+          borderColor: color,
+          borderWidth: 1.5,
+          pointRadius: 0,
+          fill: true,
+          backgroundColor: ctx2 => {
+            const g = ctx2.chart.ctx.createLinearGradient(0, 0, 0, 220);
+            g.addColorStop(0, colorFaded);
+            g.addColorStop(1, 'transparent');
+            return g;
+          },
+          tension: 0.3,
+        }],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: {
+            ticks: { color: '#777', maxTicksLimit: 6, maxRotation: 0 },
+            grid: { color: 'rgba(255,255,255,.03)' },
+            border: { color: '#1e1e1e' },
+          },
+          y: {
+            position: 'right',
+            ticks: { color: '#777', callback: v => '$' + v.toFixed(0) },
+            grid: { color: 'rgba(255,255,255,.03)' },
+            border: { color: '#1e1e1e' },
+          },
+        },
+      },
+    });
+  }
 
-        // Add sentiment analysis
-        if (data.sentiment && data.sentiment.available) {
-          const sent = data.sentiment;
-          const sentimentClass =
-            sent.score > 0.1
-              ? "sentiment-positive"
-              : sent.score < -0.1
-              ? "sentiment-negative"
-              : "sentiment-neutral";
+  function renderResults(data) {
+    const band = data.price_band || {};
+    const low = Number(band.lower_bound ?? data.predicted_low ?? data.lower_bound);
+    const high = Number(band.upper_bound ?? data.predicted_high ?? data.upper_bound);
+    const close = Number(data.last_close);
+    const width = Number(band.width ?? data.band_width);
+    const widthPct = Number(band.width_pct ?? data.band_width_pct);
+    const midpoint = Number(band.midpoint ?? ((low + high) / 2));
+    const driftPct = Number.isFinite(Number(band.midpoint_drift_pct))
+      ? Number(band.midpoint_drift_pct)
+      : ((midpoint - close) / close * 100);
+    const isUp = midpoint >= close;
+    const validation = data.validation || {};
 
-          html += `
-                    <div class="sentiment-box ${sentimentClass}">
-                        <h3>📰 News Sentiment Analysis</h3>
-                        <div style="font-size: 1.3em; margin: 15px 0;">
-                            ${sent.icon} ${sent.label} (Score: ${
-            sent.score > 0 ? "+" : ""
-          }${sent.score})
-                        </div>
-                        <div style="display: flex; gap: 20px; flex-wrap: wrap;">
-                            <div><strong>Trend:</strong> ${sent.trend}</div>
-                            <div><strong>Articles:</strong> ${
-                              sent.articles_count
-                            }</div>
-                        </div>
+    document.getElementById('rSymbol').textContent = data.ticker;
+    document.getElementById('rPrice').textContent = '$' + close.toFixed(2);
+    document.getElementById('rDate').textContent = data.last_date;
+    document.getElementById('rArrow').textContent = isUp ? '↑' : '↓';
+    document.getElementById('rDirection').textContent = `$${low.toFixed(2)} - $${high.toFixed(2)}`;
+    document.getElementById('rDirection').className = 'pred-label ' + (isUp ? 'up' : 'down');
+    document.getElementById('rModelType').textContent =
+      `${isUp ? 'Upside' : 'Downside'} bias • midpoint ${driftPct >= 0 ? '+' : ''}${driftPct.toFixed(2)}% vs close • model: ${data.model_type}`;
 
-                        ${
-                          sent.agreement
-                            ? `
-                        <div class="agreement-message agreement-${sent.agreement.confidence}">
-                            ${sent.agreement.message}
-                        </div>
-                        `
-                            : ""
-                        }
-                    </div>
-                `;
-        } else if (data.sentiment && !data.sentiment.available) {
-          html += `
-                    <div style="padding: 15px; background: #fff3cd; border-radius: 10px; margin: 15px 0;">
-                        ⚠️ ${data.sentiment.message}
-                    </div>
-                `;
-        }
+    if (band.confidence != null) {
+      document.getElementById('confWrap').style.display = 'flex';
+      document.getElementById('rConfLabel').textContent = Number(band.confidence).toFixed(1) + '%';
+      const fill = document.getElementById('rConfFill');
+      fill.className = 'conf-fill ' + (isUp ? 'up' : 'down');
+      setTimeout(() => { fill.style.width = Number(band.confidence) + '%'; }, 60);
+    } else {
+      document.getElementById('confWrap').style.display = 'none';
+    }
 
-        // Add technical indicators
-        if (
-          data.technical_indicators &&
-          Object.keys(data.technical_indicators).length > 0
-        ) {
-          html += `
-                    <div class="result-card" style="margin-top: 20px;">
-                        <h3 style="margin-bottom: 20px;">📊 Technical Indicators</h3>
-                        <div class="indicators-grid">
-                `;
+    document.getElementById('rVotes').innerHTML = `
+      <div class="vote-row"><span>Band width</span><span class="vote-val">$${width.toFixed(2)} (${widthPct.toFixed(2)}%)</span></div>
+      <div class="vote-row"><span>Validation</span><span class="vote-val ${validation.lower_less_than_upper ? 'up' : 'down'}">${validation.lower_less_than_upper ? 'OK' : 'CHECK'}</span></div>
+      <div class="vote-row"><span>Close in band</span><span class="vote-val ${validation.contains_last_close ? 'up' : 'down'}">${validation.contains_last_close ? 'YES' : 'NO'}</span></div>
+      <div class="vote-row"><span>Midpoint</span><span class="vote-val">$${midpoint.toFixed(2)}</span></div>`;
 
-          for (const [name, indicator] of Object.entries(
-            data.technical_indicators
-          )) {
-            const signalClass =
-              indicator.signal.includes("Bullish") ||
-              indicator.signal === "Overbought"
-                ? "signal-bullish"
-                : indicator.signal.includes("Bearish") ||
-                  indicator.signal === "Oversold"
-                ? "signal-bearish"
-                : "signal-neutral";
+    document.getElementById('rIndicators').innerHTML = '';
+    document.getElementById('rIndicators').style.display = 'none';
+    renderSentiment(data.sentiment, data.warning);
+    renderBand(data);
+  }
 
-            html += `
-                        <div class="indicator-card">
-                            <div class="indicator-label">${name}</div>
-                            <div class="indicator-value">${indicator.value}</div>
-                            <span class="indicator-signal ${signalClass}">${indicator.signal}</span>
-                        </div>
-                    `;
-          }
+  function renderSentiment(sentiment, warning) {
+    const el = document.getElementById('rSentiment');
+    if (!sentiment && !warning) {
+      el.innerHTML = '';
+      return;
+    }
 
-          html += `
-                        </div>
-                    </div>
-                `;
-        }
-
-        html += `</div>`;
-
-        resultsDiv.innerHTML = html;
-        resultsDiv.style.display = "block";
-        resultsDiv.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    let html = '';
+    if (sentiment) {
+      if (!sentiment.available) {
+        html += `<div class="sent-card"><div class="card-label">News sentiment</div><div class="sent-unavail">${sentiment.message || 'Unavailable'}</div></div>`;
+      } else {
+        html += `
+          <div class="sent-card">
+            <div class="card-label">News sentiment</div>
+            <div style="display:flex; align-items:center; gap:14px; margin-bottom:12px;">
+              <div style="font-size:28px; line-height:1;">${sentiment.icon}</div>
+              <div>
+                <div style="font-family:var(--serif); font-size:22px;">${sentiment.label}</div>
+                <div style="font-size:11px; color:var(--muted);">Score ${sentiment.score > 0 ? '+' : ''}${sentiment.score} · ${sentiment.articles_count} articles</div>
+              </div>
+            </div>
+            <div style="font-size:11px; color:var(--muted); margin-bottom:10px;">Trend: ${sentiment.trend}</div>
+            ${sentiment.agreement ? `<div class="sent-unavail">${sentiment.agreement.message}</div>` : ''}
+          </div>`;
       }
+    }
 
-      function showError(message) {
-        const errorDiv = document.getElementById("error");
-        errorDiv.textContent = "❌ " + message;
-        errorDiv.style.display = "block";
-      }
-    </script>
-  </body>
+    if (warning) {
+      html += `<div class="sent-card" style="margin-top:12px;"><div class="card-label">Band checks</div><div class="sent-unavail">${warning}</div></div>`;
+    }
+    el.innerHTML = html;
+  }
+
+  function renderBand(data) {
+    const el = document.getElementById('rBand');
+    const band = data.price_band || {};
+    const low = Number(band.lower_bound ?? data.predicted_low ?? data.lower_bound);
+    const high = Number(band.upper_bound ?? data.predicted_high ?? data.upper_bound);
+    const close = Number(data.last_close);
+    const width = Number(band.width ?? data.band_width);
+    const pct = Number(band.width_pct ?? data.band_width_pct);
+    const midpoint = Number(band.midpoint ?? ((low + high) / 2));
+    const warning = data.warning ? `<div class="sent-unavail" style="margin-top:12px;">${data.warning}</div>` : '';
+
+    const range = high - low || 1;
+    const markerPct = Math.min(100, Math.max(0, ((close - low) / range) * 100));
+
+    el.innerHTML = `
+      <div class="band-card">
+        <div class="card-label">Next-day price band</div>
+        <div class="band-track">
+          <div class="band-fill"></div>
+          <div class="band-marker" id="bandMarker" style="left:50%"></div>
+        </div>
+        <div class="band-labels">
+          <span class="band-label-low">Low $${low.toFixed(2)}</span>
+          <span>Current close $${close.toFixed(2)}</span>
+          <span class="band-label-high">High $${high.toFixed(2)}</span>
+        </div>
+        <div class="band-stats">
+          <div><span style="color:var(--muted);font-size:10px;letter-spacing:.1em;">BAND WIDTH</span><span class="band-stat-val">$${width.toFixed(2)}</span></div>
+          <div><span style="color:var(--muted);font-size:10px;letter-spacing:.1em;">WIDTH %</span><span class="band-stat-val">${pct.toFixed(2)}%</span></div>
+          <div><span style="color:var(--muted);font-size:10px;letter-spacing:.1em;">MIDPOINT</span><span class="band-stat-val">$${midpoint.toFixed(2)}</span></div>
+          <div><span style="color:var(--muted);font-size:10px;letter-spacing:.1em;">MODEL</span><span class="band-stat-val">${data.model_type}</span></div>
+          <div><span style="color:var(--muted);font-size:10px;letter-spacing:.1em;">AS OF</span><span class="band-stat-val">${data.last_date}</span></div>
+        </div>
+        ${warning}
+      </div>`;
+
+    setTimeout(() => {
+      const m = document.getElementById('bandMarker');
+      if (m) m.style.left = markerPct + '%';
+    }, 80);
+  }
+</script>
+</body>
 </html>

@@ -4,7 +4,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
 from lightgbm import LGBMClassifier
 from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import LSTM, Dense, Dropout
+from tensorflow.keras.layers import LSTM, Dense, Dropout, Bidirectional
 from tensorflow.keras.callbacks import EarlyStopping
 import numpy as np
 import joblib
@@ -76,7 +76,52 @@ class ModelTrainer:
         ])
         model.compile(optimizer='adam', loss='binary_crossentropy', metrics=['accuracy'])
         return model
-    
+
+    def build_bilstm_model(self, input_shape):
+        """Build Bidirectional LSTM model"""
+        model = Sequential([
+            Bidirectional(LSTM(128, return_sequences=True), input_shape=input_shape),
+            Dropout(0.3),
+            Bidirectional(LSTM(64, return_sequences=True)),
+            Dropout(0.3),
+            Bidirectional(LSTM(32, return_sequences=False)),
+            Dropout(0.2),
+            Dense(64, activation='relu'),
+            Dropout(0.2),
+            Dense(32, activation='relu'),
+            Dense(1, activation='sigmoid')
+        ])
+        model.compile(optimizer='adam', loss='binary_crossentropy', metrics=['accuracy'])
+        return model
+
+    def train_bilstm(self, X_train, y_train, X_test, y_test, seq_length=10):
+        """Train Bidirectional LSTM model"""
+        X_train_seq, y_train_seq = self.create_lstm_sequences(
+            X_train.reset_index(drop=True),
+            y_train.reset_index(drop=True),
+            seq_length
+        )
+        X_test_seq, y_test_seq = self.create_lstm_sequences(
+            X_test.reset_index(drop=True),
+            y_test.reset_index(drop=True),
+            seq_length
+        )
+
+        model = self.build_bilstm_model((seq_length, X_train.shape[1]))
+
+        early_stop = EarlyStopping(monitor='val_loss', patience=20, restore_best_weights=True)
+
+        model.fit(
+            X_train_seq, y_train_seq,
+            validation_data=(X_test_seq, y_test_seq),
+            epochs=100,
+            batch_size=64,
+            callbacks=[early_stop],
+            verbose=0
+        )
+
+        return model, (X_test_seq, y_test_seq)
+
     def train_random_forest(self, X_train, y_train):
         """Train Random Forest"""
         model = RandomForestClassifier(
@@ -258,6 +303,14 @@ class ModelTrainer:
             y_pred_proba = self.lstm_model.predict(X_test_seq)
             y_pred = (y_pred_proba > 0.5).astype(int).flatten()
             y_test = y_test_seq
+
+        elif self.model_type == 'bilstm':
+            self.lstm_model, (X_test_seq, y_test_seq) = self.train_bilstm(
+                X_train, y_train, X_test, y_test
+            )
+            y_pred_proba = self.lstm_model.predict(X_test_seq)
+            y_pred = (y_pred_proba > 0.5).astype(int).flatten()
+            y_test = y_test_seq
             
         elif self.model_type == 'stacker':
             self.model = self.train_stacker(X_train, y_train)
@@ -286,7 +339,7 @@ class ModelTrainer:
         """Save model(s) to disk"""
         os.makedirs(os.path.dirname(model_path), exist_ok=True)
         
-        if self.model_type == 'lstm':
+        if self.model_type in ('lstm', 'bilstm'):
             # Save LSTM model separately
             lstm_path = model_path.replace('.pkl', '_lstm.h5')
             self.lstm_model.save(lstm_path)

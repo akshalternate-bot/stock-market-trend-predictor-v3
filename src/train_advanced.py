@@ -1,338 +1,396 @@
 """
-Advanced training with feature selection, data augmentation, and optimization
+Advanced training pipeline — feature selection, optional scaling,
+data augmentation, and time-series cross-validation.
+
+Usage
+-----
+  python train_advanced.py --tickers AAPL MSFT GOOGL AMZN NVDA TSLA META AMD
+  python train_advanced.py --tickers AAPL MSFT --model lightgbm --max-features 25
+  python train_advanced.py --tickers AAPL --no-augmentation --no-scaling
+  python train_advanced.py --tickers AAPL MSFT --force-refresh
 """
 
 import argparse
-import pandas as pd
+import logging
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__)))
+
+import joblib
 import numpy as np
-from sklearn.model_selection import train_test_split, TimeSeriesSplit
-from sklearn.feature_selection import SelectFromModel
-from sklearn.preprocessing import StandardScaler
-from sklearn.metrics import accuracy_score, classification_report
-from sklearn.utils import resample
+import pandas as pd
 from lightgbm import LGBMClassifier
-from data_fetch import fetch_stock_data
-from data_preprocessing import load_and_clean
+from sklearn.metrics import accuracy_score, classification_report
+from sklearn.model_selection import TimeSeriesSplit, train_test_split
+from sklearn.preprocessing import StandardScaler
+
+from data_fetch import fetch_stock_data, DEFAULT_TRAINING_YEARS
+from data_preprocessing import load_and_clean, validate_dataframe
 from feature_engineering import FeatureEngineer
 from model_training import ModelTrainer
-import joblib
-import os
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+logger = logging.getLogger(__name__)
 
 
-def create_lagged_features(df, feature_cols, lags=[1, 2, 3, 5]):
-    """Create lagged features for better predictions"""
-    df_lagged = df.copy()
-    
+# ── Feature helpers ───────────────────────────────────────────────────────────
+
+def create_lagged_features(
+    df: pd.DataFrame,
+    feature_cols: list[str],
+    lags: list[int] = (1, 2, 3),
+) -> pd.DataFrame:
+    """Append lag-N copies of every base feature column."""
+    df = df.copy()
     for col in feature_cols:
-        if col in df.columns and col not in ['Target', 'Open', 'High', 'Low', 'Close', 'Volume']:
+        if col in df.columns:
             for lag in lags:
-                df_lagged[f'{col}_lag_{lag}'] = df[col].shift(lag)
-    
-    return df_lagged
+                df[f"{col}_lag_{lag}"] = df[col].shift(lag)
+    return df
 
 
-def create_rolling_features(df, feature_cols, windows=[3, 5, 10]):
-    """Create rolling statistics features"""
-    df_rolling = df.copy()
-    
+def create_rolling_features(
+    df: pd.DataFrame,
+    feature_cols: list[str],
+    windows: list[int] = (3, 5),
+) -> pd.DataFrame:
+    """Append rolling-mean and rolling-std for every base feature column."""
+    df = df.copy()
     for col in feature_cols:
-        if col in df.columns and col not in ['Target', 'Open', 'High', 'Low', 'Close', 'Volume']:
-            for window in windows:
-                df_rolling[f'{col}_rolling_mean_{window}'] = df[col].rolling(window).mean()
-                df_rolling[f'{col}_rolling_std_{window}'] = df[col].rolling(window).std()
-    
-    return df_rolling
+        if col in df.columns:
+            for w in windows:
+                df[f"{col}_rolling_mean_{w}"] = df[col].rolling(w).mean()
+                df[f"{col}_rolling_std_{w}"]  = df[col].rolling(w).std()
+    return df
 
 
-def augment_data(df, augmentation_factor=2):
-    """Augment data by adding noise to minority class"""
-    target_col = 'Target'
-    
-    # Separate classes
-    df_majority = df[df[target_col] == df[target_col].value_counts().idxmax()]
-    df_minority = df[df[target_col] == df[target_col].value_counts().idxmin()]
-    
-    print(f"\nOriginal class distribution:")
-    print(f"  Majority: {len(df_majority)}")
-    print(f"  Minority: {len(df_minority)}")
-    
-    # Generate synthetic samples with noise
-    augmented_samples = []
-    feature_cols = [col for col in df.columns if col != target_col]
-    
+def augment_data(df: pd.DataFrame, augmentation_factor: int = 1) -> pd.DataFrame:
+    """Add Gaussian noise copies of the minority class to reduce class imbalance."""
+    target_col     = "Target"
+    counts         = df[target_col].value_counts()
+    majority_label = counts.idxmax()
+    minority_label = counts.idxmin()
+
+    df_majority = df[df[target_col] == majority_label]
+    df_minority = df[df[target_col] == minority_label]
+
+    print(f"\n  Augmentation — before: {dict(counts)}")
+
+    numeric_cols = [c for c in df.columns
+                    if c not in ("Target", "Open", "High", "Low", "Close", "Volume")
+                    and pd.api.types.is_numeric_dtype(df[c])]
+
+    augmented = []
     for _ in range(augmentation_factor):
-        noisy_minority = df_minority.copy()
-        # Add small random noise (1-3% of std)
-        for col in feature_cols:
-            if col not in ['Open', 'High', 'Low', 'Close', 'Volume']:
-                noise = np.random.normal(0, df[col].std() * 0.02, len(noisy_minority))
-                noisy_minority[col] = noisy_minority[col] + noise
-        augmented_samples.append(noisy_minority)
-    
-    # Combine all data
-    df_augmented = pd.concat([df_majority, df_minority] + augmented_samples, ignore_index=True)
-    df_augmented = df_augmented.sample(frac=1, random_state=42).reset_index(drop=True)
-    
-    print(f"After augmentation:")
-    print(f"  Total samples: {len(df_augmented)}")
-    print(f"  Class 0: {len(df_augmented[df_augmented[target_col]==0])}")
-    print(f"  Class 1: {len(df_augmented[df_augmented[target_col]==1])}")
-    
-    return df_augmented
+        noisy = df_minority.copy()
+        for col in numeric_cols:
+            std = df[col].std()
+            if std > 0:
+                noisy[col] = noisy[col] + np.random.normal(0, std * 0.02, len(noisy))
+        augmented.append(noisy)
+
+    combined = pd.concat([df_majority, df_minority] + augmented, ignore_index=True)
+    combined  = combined.sample(frac=1, random_state=42).reset_index(drop=True)
+    print(f"  Augmentation — after : {dict(combined[target_col].value_counts())}")
+    return combined
 
 
-def select_best_features(X_train, y_train, X_test, max_features=30):
-    """Select best features using LightGBM feature importance"""
-    print(f"\nSelecting top {max_features} features...")
-    
-    # Train a quick model for feature selection
+def select_best_features(
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    X_test: pd.DataFrame,
+    max_features: int = 30,
+) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
+    """Rank features by LightGBM importance and keep the top `max_features`."""
+    print(f"\n  Selecting top {max_features} features …")
     selector = LGBMClassifier(n_estimators=100, random_state=42, verbose=-1)
     selector.fit(X_train, y_train)
-    
-    # Get feature importance
-    importance = pd.DataFrame({
-        'feature': X_train.columns,
-        'importance': selector.feature_importances_
-    }).sort_values('importance', ascending=False)
-    
-    print(f"\nTop 10 most important features:")
-    for idx, row in importance.head(10).iterrows():
-        print(f"  {row['feature']}: {row['importance']:.4f}")
-    
-    # Select top features
-    top_features = importance.head(max_features)['feature'].tolist()
-    
-    return X_train[top_features], X_test[top_features], top_features
+
+    importance = pd.DataFrame(
+        {"feature": X_train.columns, "importance": selector.feature_importances_}
+    ).sort_values("importance", ascending=False)
+
+    print("  Top-10 features:")
+    for _, row in importance.head(10).iterrows():
+        print(f"    {row['feature']:<45}  {row['importance']:.4f}")
+
+    top = importance.head(max_features)["feature"].tolist()
+    return X_train[top], X_test[top], top
 
 
-def scale_features(X_train, X_test):
-    """Scale features to improve model performance"""
+def scale_features(
+    X_train: pd.DataFrame,
+    X_test: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame, StandardScaler]:
+    """Fit a StandardScaler on train; transform both splits."""
     scaler = StandardScaler()
-    
-    X_train_scaled = pd.DataFrame(
-        scaler.fit_transform(X_train),
-        columns=X_train.columns,
-        index=X_train.index
+    X_tr_s = pd.DataFrame(
+        scaler.fit_transform(X_train), columns=X_train.columns, index=X_train.index
     )
-    
-    X_test_scaled = pd.DataFrame(
-        scaler.transform(X_test),
-        columns=X_test.columns,
-        index=X_test.index
+    X_te_s = pd.DataFrame(
+        scaler.transform(X_test), columns=X_test.columns, index=X_test.index
     )
-    
-    return X_train_scaled, X_test_scaled, scaler
+    return X_tr_s, X_te_s, scaler
 
 
-def cross_validate_model(X, y, model_type='lightgbm', n_splits=5):
-    """Perform time series cross-validation"""
-    print(f"\nPerforming {n_splits}-fold time series cross-validation...")
-    
-    tscv = TimeSeriesSplit(n_splits=n_splits)
+def cross_validate(
+    X: pd.DataFrame,
+    y: pd.Series,
+    model_type: str = "lightgbm",
+    n_splits: int = 5,
+) -> tuple[float, float]:
+    """Time-series cross-validation; returns (mean_acc, std_acc)."""
+    print(f"\n  {n_splits}-fold time-series cross-validation …")
+    tscv   = TimeSeriesSplit(n_splits=n_splits)
     scores = []
-    
-    for fold, (train_idx, val_idx) in enumerate(tscv.split(X), 1):
-        X_train_cv = X.iloc[train_idx]
-        y_train_cv = y.iloc[train_idx]
-        X_val_cv = X.iloc[val_idx]
-        y_val_cv = y.iloc[val_idx]
-        
-        # Train model
-        trainer = ModelTrainer(model_type=model_type)
-        
-        if model_type == 'lightgbm':
-            model = trainer.train_lightgbm(X_train_cv, y_train_cv)
-        elif model_type == 'random_forest':
-            model = trainer.train_random_forest(X_train_cv, y_train_cv)
+    trainer = ModelTrainer(model_type=model_type)
+
+    for fold, (tr_idx, val_idx) in enumerate(tscv.split(X), 1):
+        X_tr, y_tr = X.iloc[tr_idx], y.iloc[tr_idx]
+        X_val, y_val = X.iloc[val_idx], y.iloc[val_idx]
+
+        if model_type == "lightgbm":
+            model = trainer.train_lightgbm(X_tr, y_tr)
+        elif model_type == "random_forest":
+            model = trainer.train_random_forest(X_tr, y_tr)
         else:
-            model = trainer.train_stacker(X_train_cv, y_train_cv)
-        
-        # Evaluate
-        y_pred = model.predict(X_val_cv)
-        score = accuracy_score(y_val_cv, y_pred)
+            model = trainer.train_stacker(X_tr, y_tr)
+
+        score = accuracy_score(y_val, model.predict(X_val))
         scores.append(score)
-        
-        print(f"  Fold {fold}: {score:.4f}")
-    
-    mean_score = np.mean(scores)
-    std_score = np.std(scores)
-    print(f"\nCV Mean Accuracy: {mean_score:.4f} (+/- {std_score:.4f})")
-    
-    return mean_score, std_score
+        print(f"    Fold {fold}: {score:.4f}")
+
+    mean_s, std_s = float(np.mean(scores)), float(np.std(scores))
+    print(f"  CV accuracy: {mean_s:.4f} ± {std_s:.4f}")
+    return mean_s, std_s
 
 
-def train_advanced_model(tickers, model_type='lightgbm', start_date='2019-01-01', 
-                        end_date='2024-12-31', use_augmentation=True, 
-                        use_feature_selection=True, use_scaling=True,
-                        max_features=30):
-    """Advanced training pipeline"""
-    
-    print("="*70)
+# ── Core training function ────────────────────────────────────────────────────
+
+def train_advanced_model(
+    tickers: list[str],
+    model_type: str = "lightgbm",
+    years: int = DEFAULT_TRAINING_YEARS,
+    use_augmentation: bool = True,
+    use_feature_selection: bool = True,
+    use_scaling: bool = True,
+    max_features: int = 30,
+    force_refresh: bool = False,
+) -> float:
+    """
+    Full advanced training pipeline.
+
+    Returns the final test accuracy.
+    """
+    print("=" * 70)
     print("ADVANCED MODEL TRAINING")
-    print("="*70)
-    print(f"Tickers: {', '.join(tickers)}")
-    print(f"Model: {model_type}")
-    print(f"Date Range: {start_date} to {end_date}")
-    print(f"Augmentation: {use_augmentation}")
-    print(f"Feature Selection: {use_feature_selection}")
-    print(f"Scaling: {use_scaling}")
-    print("="*70)
-    
-    # Step 1: Fetch and combine data
-    print("\n[1/7] Fetching stock data...")
-    all_data = []
-    for ticker in tickers:
+    print("=" * 70)
+    print(f"  Tickers           : {', '.join(tickers)}")
+    print(f"  Model             : {model_type}")
+    print(f"  Training years    : {years}")
+    print(f"  Augmentation      : {use_augmentation}")
+    print(f"  Feature selection : {use_feature_selection}  (max {max_features})")
+    print(f"  Scaling           : {use_scaling}")
+    print(f"  Force refresh     : {force_refresh}")
+    print("=" * 70)
+
+    # ── 1. Fetch & load ───────────────────────────────────────────────────────
+    print("\n[1/7] Fetching stock data …")
+    frames: list[pd.DataFrame] = []
+    for i, ticker in enumerate(tickers, 1):
         try:
-            fetch_stock_data(ticker, start_date, end_date)
-            df = load_and_clean(f"data/{ticker}_data.csv")
-            df['Ticker'] = ticker
-            all_data.append(df)
-            print(f"  ✓ {ticker}: {len(df)} rows")
-        except Exception as e:
-            print(f"  ✗ {ticker}: {e}")
-    
-    if not all_data:
-        raise ValueError("No data fetched!")
-    
-    combined_df = pd.concat(all_data, ignore_index=True)
-    print(f"\nCombined data: {len(combined_df)} rows")
-    
-    # Step 2: Feature engineering
-    print("\n[2/7] Engineering features...")
-    engineer = FeatureEngineer()
-    df_features = engineer.engineer_features(combined_df)
-    
-    # Get base feature columns
-    base_features = [col for col in df_features.columns 
-                    if col not in ['Target', 'Ticker', 'Open', 'High', 'Low', 'Close', 'Volume']]
-    
-    # Step 3: Create advanced features
-    print("\n[3/7] Creating lagged and rolling features...")
-    df_features = create_lagged_features(df_features, base_features, lags=[1, 2, 3])
-    df_features = create_rolling_features(df_features, base_features, windows=[3, 5])
-    df_features.dropna(inplace=True)
-    
-    if 'Ticker' in df_features.columns:
-        df_features = df_features.drop('Ticker', axis=1)
-    
-    print(f"Total features after engineering: {len(df_features.columns) - 1}")
-    
-    # Step 4: Data augmentation
+            print(f"  [{i}/{len(tickers)}] {ticker} …", end=" ", flush=True)
+            path = fetch_stock_data(ticker, years=years, force_refresh=force_refresh)
+            df   = load_and_clean(path)
+            df["_Ticker"] = ticker
+            frames.append(df)
+            print(f"✓  ({len(df)} rows)")
+        except Exception as exc:
+            print(f"✗  ({exc})")
+
+    if not frames:
+        raise ValueError("No data fetched for any ticker.")
+
+    raw = pd.concat(frames, ignore_index=True)
+    print(f"\n  Combined raw rows: {len(raw)}")
+
+    # ── 2. Feature engineering ────────────────────────────────────────────────
+    print("\n[2/7] Engineering base features …")
+    engineer   = FeatureEngineer()
+    df_feat    = engineer.engineer_features(raw.drop(columns=["_Ticker"], errors="ignore"))
+
+    base_cols = [
+        c for c in df_feat.columns
+        if c not in ("Target", "Open", "High", "Low", "Close", "Volume")
+    ]
+
+    # ── 3. Lagged + rolling features ─────────────────────────────────────────
+    print("\n[3/7] Creating lagged and rolling features …")
+    df_feat = create_lagged_features(df_feat, base_cols, lags=[1, 2, 3])
+    df_feat = create_rolling_features(df_feat, base_cols, windows=[3, 5])
+    df_feat.dropna(inplace=True)
+    df_feat = validate_dataframe(df_feat, context="post-feature-engineering")
+    print(f"  Total features: {len(df_feat.columns) - 1}  |  rows: {len(df_feat)}")
+
+    # ── 4. Augmentation ───────────────────────────────────────────────────────
     if use_augmentation:
-        print("\n[4/7] Augmenting data...")
-        df_features = augment_data(df_features, augmentation_factor=1)
+        print("\n[4/7] Augmenting minority class …")
+        df_feat = augment_data(df_feat, augmentation_factor=1)
     else:
-        print("\n[4/7] Skipping augmentation")
-    
-    # Step 5: Prepare train/test split
-    print("\n[5/7] Preparing train/test split...")
-    feature_cols = [col for col in df_features.columns if col != 'Target']
-    X = df_features[feature_cols]
-    y = df_features['Target']
-    
+        print("\n[4/7] Skipping augmentation.")
+
+    # ── 5. Train / test split ─────────────────────────────────────────────────
+    print("\n[5/7] Splitting train / test …")
+    all_feature_cols = [c for c in df_feat.columns if c != "Target"]
+    X = df_feat[all_feature_cols]
+    y = df_feat["Target"]
+
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=0.2, shuffle=False
     )
-    
-    print(f"Train samples: {len(X_train)}")
-    print(f"Test samples: {len(X_test)}")
-    
-    # Step 6: Feature selection
+    print(f"  Train: {len(X_train)}  |  Test: {len(X_test)}")
+
+    # ── 6. Feature selection ──────────────────────────────────────────────────
     if use_feature_selection:
-        print(f"\n[6/7] Selecting best {max_features} features...")
+        print(f"\n[6/7] Selecting best {max_features} features …")
         X_train, X_test, selected_features = select_best_features(
             X_train, y_train, X_test, max_features
         )
     else:
-        print("\n[6/7] Skipping feature selection")
-        selected_features = feature_cols
-    
-    # Step 7: Scaling
+        print("\n[6/7] Skipping feature selection.")
+        selected_features = all_feature_cols
+
+    # ── 7. Scaling ────────────────────────────────────────────────────────────
     scaler = None
     if use_scaling:
-        print("\n[7/7] Scaling features...")
+        print("\n[7/7] Scaling features …")
         X_train, X_test, scaler = scale_features(X_train, X_test)
     else:
-        print("\n[7/7] Skipping scaling")
-    
-    # Cross-validation
-    print("\n" + "="*70)
-    cross_validate_model(X_train, y_train, model_type=model_type, n_splits=5)
-    
-    # Final training
-    print("\n" + "="*70)
-    print("Training final model...")
+        print("\n[7/7] Skipping scaling.")
+
+    # ── Cross-validation (uses training split only) ───────────────────────────
+    print("\n" + "=" * 70)
+    # CV only for single-model types; skip for ensemble (too slow)
+    if model_type in ("lightgbm", "random_forest", "stacker"):
+        cross_validate(X_train, y_train, model_type=model_type, n_splits=5)
+
+    # ── Final model training ──────────────────────────────────────────────────
+    print("\n" + "=" * 70)
+    print("Training final model on full training split …")
     trainer = ModelTrainer(model_type=model_type)
-    
-    if model_type == 'lightgbm':
-        model = trainer.train_lightgbm(X_train, y_train)
-    elif model_type == 'random_forest':
-        model = trainer.train_random_forest(X_train, y_train)
-    elif model_type == 'stacker':
-        model = trainer.train_stacker(X_train, y_train)
-    elif model_type == 'ensemble':
-        model = trainer.train_ensemble(X_train, y_train, X_test, y_test)
-        # For ensemble, predict differently
-        predictions = []
-        for name, m in model.items():
-            predictions.append(m.predict(X_test))
-        y_pred = np.round(np.mean(predictions, axis=0)).astype(int)
+
+    if model_type == "lightgbm":
+        model  = trainer.train_lightgbm(X_train, y_train)
+        y_pred = model.predict(X_test)
+    elif model_type == "random_forest":
+        model  = trainer.train_random_forest(X_train, y_train)
+        y_pred = model.predict(X_test)
+    elif model_type == "stacker":
+        model  = trainer.train_stacker(X_train, y_train)
+        y_pred = model.predict(X_test)
+    elif model_type == "ensemble":
+        model  = trainer.train_ensemble(X_train, y_train, X_test, y_test)
+        preds  = [m.predict(X_test) for m in model.values()]
+        y_pred = np.round(np.mean(preds, axis=0)).astype(int)
+    elif model_type == "lstm":
+        model, (X_test_seq, y_test_seq) = trainer.train_lstm(
+            X_train, y_train, X_test, y_test
+        )
+        y_pred_proba = model.predict(X_test_seq)
+        y_pred = (y_pred_proba > 0.5).astype(int).flatten()
+        y_test = y_test_seq
+    elif model_type == "bilstm":
+        model, (X_test_seq, y_test_seq) = trainer.train_bilstm(
+            X_train, y_train, X_test, y_test
+        )
+        y_pred_proba = model.predict(X_test_seq)
+        y_pred = (y_pred_proba > 0.5).astype(int).flatten()
+        y_test = y_test_seq
     else:
         raise ValueError(f"Unknown model type: {model_type}")
-    
-    if model_type != 'ensemble':
-        y_pred = model.predict(X_test)
-    
-    # Evaluation
+
     acc = accuracy_score(y_test, y_pred)
-    print(f"\n✅ Final Test Accuracy: {acc:.2%}")
-    print(f"\nClassification Report:")
-    print(classification_report(y_test, y_pred, target_names=['DOWN', 'UP']))
-    
-    # Save model
+    print(f"\n✅  Final test accuracy: {acc:.2%}")
+    print("\nClassification report:")
+    print(classification_report(y_test, y_pred, target_names=["DOWN", "UP"]))
+
+    # ── Save ──────────────────────────────────────────────────────────────────
     output_path = f"model/advanced_{model_type}_model.pkl"
     os.makedirs("model", exist_ok=True)
-    
-    model_data = {
-        'model': model,
-        'model_type': model_type,
-        'feature_cols': selected_features,
-        'scaler': scaler,
-        'use_scaling': use_scaling
-    }
-    
-    joblib.dump(model_data, output_path)
-    print(f"\nModel saved to: {output_path}")
-    
+
+    if model_type in ("lstm", "bilstm"):
+        lstm_weights_path = output_path.replace(".pkl", "_weights.h5")
+        model.save(lstm_weights_path)
+        joblib.dump(
+            {
+                "model":        None,
+                "lstm_path":    lstm_weights_path,
+                "model_type":   model_type,
+                "feature_cols": selected_features,
+                "scaler":       scaler,
+                "use_scaling":  use_scaling,
+            },
+            output_path,
+        )
+        print(f"Keras weights → {lstm_weights_path}")
+    else:
+        joblib.dump(
+            {
+                "model":        model,
+                "model_type":   model_type,
+                "feature_cols": selected_features,
+                "scaler":       scaler,
+                "use_scaling":  use_scaling,
+            },
+            output_path,
+        )
+    print(f"\nModel saved → {output_path}")
     return acc
 
 
-def main():
-    parser = argparse.ArgumentParser(description='Advanced model training with optimization')
-    
-    parser.add_argument('--tickers', nargs='+', required=True, help='Stock tickers')
-    parser.add_argument('--model', default='lightgbm', 
-                       choices=['lightgbm', 'random_forest', 'stacker', 'ensemble'])
-    parser.add_argument('--start', default='2019-01-01')
-    parser.add_argument('--end', default='2024-12-31')
-    parser.add_argument('--no-augmentation', action='store_true')
-    parser.add_argument('--no-feature-selection', action='store_true')
-    parser.add_argument('--no-scaling', action='store_true')
-    parser.add_argument('--max-features', type=int, default=30)
-    
-    args = parser.parse_args()
-    
-    train_advanced_model(
-        tickers=[t.upper() for t in args.tickers],
-        model_type=args.model,
-        start_date=args.start,
-        end_date=args.end,
-        use_augmentation=not args.no_augmentation,
-        use_feature_selection=not args.no_feature_selection,
-        use_scaling=not args.no_scaling,
-        max_features=args.max_features
+# ── CLI ───────────────────────────────────────────────────────────────────────
+
+def parse_arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Advanced multi-ticker training with feature selection and scaling.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
     )
+    parser.add_argument("--tickers", nargs="+", required=True,
+                        help="Stock ticker symbols")
+    parser.add_argument("--model", default="lightgbm",
+                        choices=["lightgbm", "random_forest", "stacker", "ensemble", "lstm", "bilstm"])
+    parser.add_argument("--years", type=int, default=DEFAULT_TRAINING_YEARS,
+                        help=f"Years of training data per ticker (default: {DEFAULT_TRAINING_YEARS})")
+    parser.add_argument("--max-features", type=int, default=30,
+                        help="Max features after selection (default: 30)")
+    parser.add_argument("--no-augmentation",      action="store_true")
+    parser.add_argument("--no-feature-selection", action="store_true")
+    parser.add_argument("--no-scaling",           action="store_true")
+    parser.add_argument("--force-refresh",        action="store_true",
+                        help="Bypass cache and re-download all tickers")
+    return parser.parse_args()
 
 
-if __name__ == '__main__':
-    main()
+def main() -> int:
+    args = parse_arguments()
+    try:
+        train_advanced_model(
+            tickers=[t.upper() for t in args.tickers],
+            model_type=args.model,
+            years=args.years,
+            use_augmentation=not args.no_augmentation,
+            use_feature_selection=not args.no_feature_selection,
+            use_scaling=not args.no_scaling,
+            max_features=args.max_features,
+            force_refresh=args.force_refresh,
+        )
+    except Exception as exc:
+        logger.error("Advanced training failed: %s", exc, exc_info=True)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

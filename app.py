@@ -1,202 +1,253 @@
-"""
-Flask Web Application for Stock Trend Predictor
-"""
-
-from flask import Flask, render_template, request, jsonify
-import sys
+import logging
 import os
-
-# Add src to path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
-
-from predict import StockPredictor
-from news_sentiment import get_stock_sentiment, NewsSentimentAnalyzer
-from sentiment_config import SENTIMENT_CONFIG
+import sys
 import traceback
-import pandas as pd
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
+
+import yfinance as yf
+from flask import Flask, jsonify, render_template, request
+
+from predict import predict, _find_latest_model
+from predict_band import predict_band, _find_band_model
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
 
-# Configuration
-MODEL_PATH = "model/advanced_lightgbm_band_model.pkl"  # Default model
 
-@app.route('/')
+def _ok(data: dict) -> tuple:
+    return jsonify({"success": True, **data}), 200
+
+
+def _err(message: str, status: int = 400) -> tuple:
+    return jsonify({"success": False, "error": message}), status
+
+
+def _validate_ticker(ticker: str) -> str | None:
+    t = ticker.strip().upper()
+    if not t:
+        return None
+    if len(t) > 10 or not all(c.isalpha() or c in "-." for c in t):
+        return None
+    return t
+
+
+@app.route("/", methods=["GET"])
 def index():
-    """Home page"""
-    return render_template('index.html')
+    return render_template("index.html")
 
-@app.route('/predict', methods=['POST'])
-def predict():
-    """Handle prediction request"""
+
+_RANGE_MAP = {30: "1mo", 90: "3mo", 180: "6mo", 365: "1y"}
+
+
+@app.route("/chart-proxy", methods=["GET"])
+def chart_proxy():
+    raw = request.args.get("ticker", "")
+    ticker = _validate_ticker(raw)
+    if not ticker:
+        return _err("Invalid ticker.")
+
     try:
-        data = request.get_json()
-        ticker = data.get('ticker', '').upper().strip()
-        use_sentiment = data.get('use_sentiment', True)
-        
-        if not ticker:
-            return jsonify({
-                'success': False,
-                'error': 'Please enter a stock ticker symbol'
-            })
-        
-        # Validate ticker (basic check)
-        if len(ticker) > 5 or not ticker.isalpha():
-            return jsonify({
-                'success': False,
-                'error': 'Invalid ticker symbol'
-            })
-        
-        # Create predictor
-        predictor = StockPredictor(MODEL_PATH, use_sentiment=use_sentiment)
-        
-        # Fetch data
-        df = predictor.fetch_latest_data(ticker)
-        if df is None or len(df) == 0:
-            return jsonify({
-                'success': False,
-                'error': f'No data found for {ticker}. Please check the ticker symbol.'
-            })
-        
-        # Load model
-        predictor.load_models()
-        
-        # Check if advanced model
-        is_advanced = any('_lag_' in col or '_rolling_' in col for col in predictor.feature_cols)
-        
-        # Prepare features
-        df_features = predictor.prepare_features(df, is_advanced_model=is_advanced)
-        
-        # Check for missing features
-        missing_features = set(predictor.feature_cols) - set(df_features.columns)
-        if missing_features:
-            return jsonify({
-                'success': False,
-                'error': 'Model feature mismatch. Please retrain the model.'
-            })
-        
-        # Select and scale features
-        features_df = df_features[predictor.feature_cols]
-        
-        if predictor.use_scaling and predictor.scaler is not None:
-            features_df = pd.DataFrame(
-                predictor.scaler.transform(features_df),
-                columns=features_df.columns,
-                index=features_df.index
-            )
-        
-        # Get latest features
-        if predictor.model_type == 'lstm':
-            latest_features = features_df[-10:]
-        else:
-            latest_features = features_df.iloc[-1:].values
-        
-        # Make prediction
-        prediction, confidence, individual_preds = predictor.predict_single(latest_features)
-        
-        # Get sentiment if enabled
-        sentiment_data = None
-        if use_sentiment:
-            sentiment_data = get_stock_sentiment(ticker)
-        
-        # Prepare response
-        last_date = df_features.index[-1].strftime('%Y-%m-%d')
-        last_close = float(df_features['Close'].iloc[-1])
-        
-        # Technical indicators
-        technical_indicators = {}
-        if 'RSI' in df_features.columns:
-            rsi_val = float(df_features['RSI'].iloc[-1])
-            technical_indicators['RSI'] = {
-                'value': round(rsi_val, 2),
-                'signal': 'Overbought' if rsi_val > 70 else 'Oversold' if rsi_val < 30 else 'Neutral'
-            }
-        
-        if 'MACD' in df_features.columns:
-            macd_val = float(df_features['MACD'].iloc[-1])
-            technical_indicators['MACD'] = {
-                'value': round(macd_val, 2),
-                'signal': 'Bullish' if macd_val > 0 else 'Bearish'
-            }
-        
-        if 'Volatility' in df_features.columns:
-            vol_val = float(df_features['Volatility'].iloc[-1])
-            technical_indicators['Volatility'] = {
-                'value': round(vol_val, 4),
-                'signal': 'High' if vol_val > 0.03 else 'Low' if vol_val < 0.01 else 'Normal'
-            }
-        
-        # Build response
-        response = {
-            'success': True,
-            'ticker': ticker,
-            'last_date': last_date,
-            'last_close': round(last_close, 2),
-            'prediction': {
-                'direction': 'UP' if prediction == 1 else 'DOWN',
-                'confidence': round(confidence * 100, 1) if confidence else None,
-                'model_type': predictor.model_type
-            },
-            'technical_indicators': technical_indicators
-        }
-        
-        # Add individual predictions for ensemble
-        if individual_preds:
-            response['prediction']['individual_models'] = {
-                name: 'UP' if pred == 1 else 'DOWN' 
-                for name, pred in individual_preds.items()
-            }
-        
-        # Add sentiment data
-        if sentiment_data and sentiment_data.get('available'):
-            response['sentiment'] = {
-                'available': True,
-                'score': round(sentiment_data['overall_sentiment'], 2),
-                'label': sentiment_data['sentiment_label'],
-                'icon': sentiment_data['sentiment_icon'],
-                'trend': sentiment_data['sentiment_trend'],
-                'articles_count': sentiment_data['news_count']
-            }
-            
-            # Calculate agreement
-            if confidence:
-                analyzer = NewsSentimentAnalyzer()
-                agreement = analyzer.analyze_agreement(
-                    prediction, 
-                    confidence, 
-                    sentiment_data['overall_sentiment']
-                )
-                response['sentiment']['agreement'] = {
-                    'type': agreement['type'],
-                    'message': agreement['message'],
-                    'confidence': agreement['confidence']
-                }
-        elif sentiment_data:
-            response['sentiment'] = {
-                'available': False,
-                'message': sentiment_data.get('message', 'No sentiment data available')
-            }
-        
-        return jsonify(response)
-    
-    except Exception as e:
-        error_trace = traceback.format_exc()
-        print(f"Error: {error_trace}")
-        return jsonify({
-            'success': False,
-            'error': str(e)
-        })
+        days = int(request.args.get("days", 30))
+    except ValueError:
+        days = 30
 
-@app.route('/health')
+    period = _RANGE_MAP.get(days, "1mo")
+
+    try:
+        df = yf.download(ticker, period=period, interval="1d",
+                         progress=False, auto_adjust=True)
+        if df is None or df.empty:
+            return _err("No price data available.", 404)
+
+        if hasattr(df.columns, "levels"):
+            df.columns = [c[0] for c in df.columns]
+
+        df = df[["Close"]].dropna()
+        dates  = [d.strftime("%b %d") for d in df.index]
+        prices = [round(float(v), 2) for v in df["Close"]]
+
+        return jsonify({"success": True, "ticker": ticker,
+                        "dates": dates, "prices": prices})
+
+    except Exception as exc:
+        logger.error("chart-proxy error for %s: %s", ticker, exc)
+        return _err("Failed to fetch price history.", 500)
+
+
+@app.route("/health", methods=["GET"])
 def health():
-    """Health check endpoint"""
-    return jsonify({'status': 'healthy'})
+    try:
+        model_path = _find_latest_model()
+        return _ok({"status": "healthy", "model": model_path})
+    except FileNotFoundError:
+        return jsonify({"success": False, "status": "degraded",
+                        "error": "No trained model found."}), 503
 
-if __name__ == '__main__':
-    # Check if model exists
-    if not os.path.exists(MODEL_PATH):
-        print(f"⚠️  Warning: Model not found at {MODEL_PATH}")
-        print("Please train a model first using train_advanced.py")
-    
-    print("🚀 Starting Stock Trend Predictor Web App...")
-    print("📊 Access at: http://localhost:5000")
-    app.run(debug=True, host='0.0.0.0', port=5000)
+
+@app.route("/model/info", methods=["GET"])
+def model_info():
+    try:
+        import joblib
+        model_path = _find_latest_model()
+        data = joblib.load(model_path)
+        return _ok({
+            "model_path":    model_path,
+            "model_type":    data.get("model_type"),
+            "feature_count": len(data.get("feature_cols", [])),
+            "has_scaler":    data.get("scaler") is not None,
+        })
+    except FileNotFoundError as exc:
+        return _err(str(exc), 404)
+    except Exception as exc:
+        logger.error("model_info error: %s", exc, exc_info=True)
+        return _err("Failed to load model metadata.", 500)
+
+
+@app.route("/predict", methods=["POST"])
+def predict_post():
+    body = request.get_json(silent=True) or {}
+
+    ticker = _validate_ticker(body.get("ticker", ""))
+    if not ticker:
+        return _err("Invalid or missing ticker symbol.")
+
+    use_sentiment = bool(body.get("use_sentiment", True))
+    model_path    = body.get("model_path") or None
+
+    return _run_prediction(ticker, use_sentiment, model_path)
+
+
+@app.route("/predict/<ticker>", methods=["GET"])
+def predict_get(ticker: str):
+    ticker = _validate_ticker(ticker)
+    if not ticker:
+        return _err("Invalid ticker symbol.")
+
+    use_sentiment = request.args.get("sentiment", "true").lower() != "false"
+    model_path    = request.args.get("model_path") or None
+
+    return _run_prediction(ticker, use_sentiment, model_path)
+
+
+@app.route("/predict/<ticker>/band", methods=["GET"])
+def predict_band_get(ticker: str):
+    """Return next-day High/Low price band prediction for a ticker."""
+    ticker = _validate_ticker(ticker)
+    if not ticker:
+        return _err("Invalid ticker symbol.")
+
+    model_path = request.args.get("model_path") or None
+    use_sentiment = request.args.get("sentiment", "true").lower() != "false"
+    logger.info("Band prediction GET requested for %s", ticker)
+
+    return _run_band_prediction(ticker, model_path, use_sentiment)
+
+
+@app.route("/predict/band", methods=["POST"])
+def predict_band_post():
+    body = request.get_json(silent=True) or {}
+    ticker = _validate_ticker(body.get("ticker", ""))
+    if not ticker:
+        return _err("Invalid or missing ticker symbol.")
+
+    model_path = body.get("model_path") or None
+    use_sentiment = bool(body.get("use_sentiment", True))
+    logger.info("Band prediction POST requested for %s", ticker)
+    return _run_band_prediction(ticker, model_path, use_sentiment)
+
+
+@app.route("/predict/<ticker>/band/test", methods=["GET"])
+def predict_band_test(ticker: str):
+    ticker = _validate_ticker(ticker)
+    if not ticker:
+        return _err("Invalid ticker symbol.")
+
+    model_path = request.args.get("model_path") or None
+
+    try:
+        result = predict_band(ticker=ticker, model_path=model_path)
+        return _ok({"tested": True, "result": result})
+    except FileNotFoundError as exc:
+        return _err(str(exc), 404)
+    except ValueError as exc:
+        return _err(str(exc), 422)
+    except Exception as exc:
+        logger.error("Band prediction failed for %s: %s", ticker, exc, exc_info=True)
+        return _err(f"Internal band prediction error: {exc}", 500)
+
+
+@app.route("/predict/<ticker>/band-available", methods=["GET"])
+def band_model_available(ticker: str):
+    """Check whether a band model has been trained for this ticker."""
+    ticker = _validate_ticker(ticker)
+    if not ticker:
+        return _err("Invalid ticker symbol.")
+    try:
+        path = _find_band_model(ticker)
+        return _ok({"available": True, "model_path": path})
+    except FileNotFoundError:
+        return _ok({"available": False})
+
+
+def _run_prediction(ticker: str, use_sentiment: bool, model_path: str | None) -> tuple:
+    try:
+        result = predict(ticker=ticker, model_path=model_path, use_sentiment=use_sentiment)
+        return _ok(result.to_dict())
+
+    except FileNotFoundError as exc:
+        return _err(str(exc), 404)
+
+    except ValueError as exc:
+        return _err(str(exc), 422)
+
+    except Exception as exc:
+        logger.error("Prediction failed for %s: %s", ticker, traceback.format_exc())
+        return _err(f"Internal prediction error: {exc}", 500)
+
+
+def _run_band_prediction(ticker: str, model_path: str | None, use_sentiment: bool = True) -> tuple:
+    try:
+        result = predict_band(ticker=ticker, model_path=model_path, use_sentiment=use_sentiment)
+        return _ok(result)
+
+    except FileNotFoundError as exc:
+        return _err(str(exc), 404)
+
+    except ValueError as exc:
+        return _err(str(exc), 422)
+
+    except Exception as exc:
+        logger.error("Band prediction failed for %s: %s", ticker, exc, exc_info=True)
+        return _err(f"Internal band prediction error: {exc}", 500)
+
+
+@app.errorhandler(404)
+def not_found(_):
+    return _err("Endpoint not found.", 404)
+
+
+@app.errorhandler(405)
+def method_not_allowed(_):
+    return _err("Method not allowed.", 405)
+
+
+@app.errorhandler(500)
+def internal_error(_):
+    return _err("Internal server error.", 500)
+
+
+if __name__ == "__main__":
+    port  = int(os.environ.get("PORT", 5000))
+    debug = os.environ.get("FLASK_DEBUG", "false").lower() == "true"
+
+    try:
+        active_model = _find_latest_model()
+        logger.info("Active model: %s", active_model)
+    except FileNotFoundError:
+        logger.warning("No trained model found. Train one before making predictions.")
+
+    logger.info("Starting on http://0.0.0.0:%d", port)
+    app.run(host="0.0.0.0", port=port, debug=debug)
